@@ -745,6 +745,7 @@ window.maker = async function maker() {
             let b = s.bgFile ? await image(s.bgFile) : null,
               bn = s.bnFile ? await image(s.bnFile) : null;
             Object.assign(opt, s.opt);
+            if (opt.theme === "문라이트") opt.theme = AppColors.pukey.name;
             if (opt.mode === "뉴런 (BETA)") opt.mode = "뉴런";
             imgs = im;
             raw = s.raw;

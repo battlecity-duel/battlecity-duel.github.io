@@ -14,7 +14,14 @@
 
 .fillBackdrop,.enhancedArt{position:absolute;pointer-events:none;display:block;margin:0;max-width:100%;max-height:100%}.fillBackdrop{inset:0;width:100%;height:100%;z-index:-1;background:#09080b}.enhancedArt{z-index:0}#preview,#media{isolation:isolate}#media>img,#media>video{position:absolute;inset:0}
 #screen .brand{width:auto;height:clamp(50px,12vh,128px);object-fit:contain;max-width:82vw}body{background:#101012}
-html.moon body{background:#140a21;color:#fdf8ff}html.moon section,html.moon button,html.moon select,html.moon input{background:#21142d;border-color:#52405f;color:#fdf8ff}html.moon button.primary{background:#352047;color:#dec6ff}
+html.pukey body{background:#110D18;color:#F2E5EE}
+html.pukey section,html.pukey button,html.pukey select,html.pukey input{background:#261B3D;border-color:#57338D;color:#F2E5EE;accent-color:#F591D9}
+html.pukey button.primary{background:#C92360;border-color:#D879A3;color:#fff}
+html.pukey small,html.pukey .foil-note,html.pukey label{color:#D9C7E5}
+html.pukey button:focus-visible,html.pukey select:focus-visible{outline:2px solid #F591D9}
+html.pukey #preview{background-color:#110D18;border-color:#89749D}
+html.pukey #screen .value{color:#F2E5EE}
+html.pukey.autoPink #screen .value{color:#F591D9;text-shadow:0 0 5px var(--glow)}
 </style></head><body><main><small>센터카드 모드 · 비AI 화질 보정</small><section><b>1. 일러스트 등록</b><p><small>기기에 있는 이미지 또는 동영상. 영상은 무음으로 반복 재생합니다.</small></p><div class="preview" id="preview">등록한 미디어 없음</div><label for="file">파일 선택</label><input id="file" type="file" accept="image/*,video/*"><p id="message" role="status"><small>파일은 외부 서버로 전송하지 않습니다.</small></p><button id="remove">미디어 제거</button></section><section><b>2. 프레임 색상 및 자동 실행</b><p><small>일러스트에서 프레임 색상을 자동으로 추출합니다.</small></p><label for="colorMode">프레임 색상</label><select id="colorMode"><option value="auto">일러스트 색감 자동 분석 (기본)</option><option value="manual">직접 지정</option><option value="fixed">비욘드 더 브레이브 고정</option></select><label id="manualLabel" hidden>직접 색상 선택<input id="manualColor" type="color" value="#ff6269"></label><p id="colorStatus" role="status"><span class="swatch" id="swatch" style="background:var(--accent)"></span><span id="colorText">기본 빨강</span></p><label for="fit">일러스트 표시 방식</label><select id="fit"><option value="contain">전체 표시</option><option value="cover">화면 채우기 (비율 유지 · 일부 잘림)</option><option value="smart">스마트 채우기 (원본 전체 + 배경 확장)</option></select><label for="quality">이미지 화질 보정 (비AI)</label><select id="quality"><option value="balanced" selected>고품질 보간 + 약한 선명도 (기본)</option><option value="sharp">선명하게</option><option value="off">끄기 · 기존 방식</option></select><p id="qualityStatus" class="foil-note" role="status">JPG/PNG/BMP 정지 이미지 지원 · 영상/GIF/WebP 원본 재생 유지</p><label for="glow">발광 효과</label><select id="glow"><option value="weak">약하게</option><option value="strong">강하게</option><option value="off">끄기</option></select><label for="delay">자동 실행 시간</label><select id="delay"><option value="0">끄기</option><option value="30">30초</option><option value="60">1분</option><option value="180">3분</option><option value="300">5분</option></select><label>레어도 이펙트</label><select id="foilKind"><option value="none">없음</option><option value="secret">시크릿 레어 · 사선 미세 입자</option><option value="holo">홀로그래픽 레어 · 은백색 입체 반사</option><option value="prismatic" selected>프리즈마틱 시크릿 레어 · 세로 미세 격자</option></select><div class="foil-controls"><label>강도<select id="foilStrength"><option value="0.28">약</option><option value="0.55" selected>중</option><option value="0.8">강</option></select></label><label>속도<select id="foilSpeed"><option value="16">느림</option><option value="10" selected>보통</option><option value="6">빠름</option></select></label></div><p class="foil-note">위 미리보기에서도 패턴이 적용됩니다. 일러스트 자체는 변형하지 않습니다. 고정된 미세 입자 위로 빛의 반사만 이동합니다. 별도 그래픽 가속 없이 작동하는 Canvas 기반입니다.</p></section><section><b>3. LP / 타이머</b><div class="row"><label>PLAYER 1 LP<input id="p1" type="number" min="0" max="999999999" value="8000" style="width:100%"></label><label>PLAYER 2 LP<input id="p2" type="number" min="0" max="999999999" value="8000" style="width:100%"></label></div><h2 id="clock" style="text-align:center;font-variant-numeric:tabular-nums">00:00</h2><div class="row"><button id="toggle">시작</button><button id="resetTime">시간 초기화</button><button id="resetLP">LP 초기화</button></div><p><small>웹의 LP와 타이머는 Android 앱과 별도로 동작합니다.</small></p><button class="primary" id="launch" style="width:100%">센터카드 실행</button></section></main><div id="screen" hidden tabindex="0" role="button" aria-label="센터카드 종료"><div id="media"></div><div id="shade"></div><div class="head"><img class="brand" src="brand.webp" alt="BATTLE CITY"><div class="plate clock"><small>DUEL TIME</small><div class="value" id="screenClock">00:00</div></div></div><div class="foot"><div class="scores"><div class="plate"><small>PLAYER 1 · LP</small><div class="value" id="s1">8000</div></div><div class="plate"><small>PLAYER 2 · LP</small><div class="value" id="s2">8000</div></div></div><p>터치하면 복귀</p></div></div><script>"use strict";
 const $ = (id) => document.getElementById(id);
 let mediaFile = null,
@@ -357,6 +364,8 @@ function applyPalette() {
     panel,
     deep,
     soft;
+  const pink = document.documentElement.classList.contains("pukey") && mode === "auto" && !mediaFile && h === null;
+  document.documentElement.classList.toggle("autoPink",pink);
   $("manualLabel").hidden = mode !== "manual";
   if (mode === "manual") {
     accent = $("manualColor").value;
@@ -373,6 +382,11 @@ function applyPalette() {
     panel = "#252b33";
     deep = "#0b0d11";
     soft = "#e9edf5";
+  } else if (pink) {
+    accent = "#F591D9";
+    panel = "#261B3D";
+    deep = "#110D18";
+    soft = "#F2E5EE";
   } else {
     accent = "#ff6269";
     panel = "#321217";
@@ -398,7 +412,7 @@ function applyPalette() {
           : h === null
             ? mediaFile
               ? "무채색/분석 불가 · 실버"
-              : "기본 빨강"
+              : pink ? "기본 핑크" : "기본 빨강"
             : "자동 추출 · " + accent;
 }
 function waitFor(el, event, action) {
@@ -1059,6 +1073,15 @@ function attachQuality(target, n) {
   }
 }
 
+try {
+  const parentRoot = parent.document.documentElement;
+  const syncTheme = () => {
+    document.documentElement.classList.toggle("pukey", parentRoot.dataset.theme === "pukey");
+    applyPalette();
+  };
+  document.documentElement.classList.toggle("pukey", parentRoot.dataset.theme === "pukey");
+  if (parent !== window) new MutationObserver(syncTheme).observe(parentRoot, {attributes:true, attributeFilter:["data-theme"]});
+} catch (_) {}
 storage();
 applyPalette();
 restore();
@@ -1066,4 +1089,4 @@ tick();
 setInterval(tick, 250);
 arm();
 
-try{document.documentElement.classList.toggle("moon",parent.document.documentElement.dataset.theme==="moonlight")}catch(_){}</script></body></html>
+</script></body></html>

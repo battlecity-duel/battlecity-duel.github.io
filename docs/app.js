@@ -255,15 +255,6 @@ function driveButton() {
 
 function home() {
   const es = events().reverse(), s = stats(es), m = meta(es, {}, 1);
-  const score = div("results");
-  for (const [key, label] of [["w", "승"], ["l", "패"], ["d", "무"]]) {
-    score.append(div(key, bold(s.all[key]), label));
-  }
-  const summary = div("summary",
-    div("winLabel", "매치 승률"),
-    div("rate", bold(s.all.w + s.all.l ? s.all.rate.slice(0, -1) : "—"), node("span", "", "%")),
-    row(div("matches", "총 " + s.all.n + "전"), score),
-  );
   const recent = es.length ? eventList(es.slice(0, 5)) :
     div("startHere",
       icon("RECORD"), bold("첫 대전을 기록해 보세요"),
@@ -272,10 +263,7 @@ function home() {
   const frequent = m.total ? legend({ ...m, list: m.list.slice(0, 5) }, null, 1) :
     div("startHere", icon("DECK"), hint("라운드에 상대 덱을 입력하면\n자주 만난 덱이 표시됩니다."));
   main().append(
-    div("hero dashboardHero", summary,
-      div("numbers",
-        metric("참가 대회", s.entries + "회"), metric("입상", s.places + "회"),
-        metric("현재 연승", s.streak + "연승"), metric("최고 연승", s.best + "연승"))),
+    matchBanner(s),
     div("shelf", between(h("트로피"), btn("전체 보기", () => navigate("TROPHY"), "ghost")),
       cupPanel(s, (i) => navigate("TROPHY", i))),
     div("cols recent",
@@ -300,7 +288,7 @@ function settings() {
     },
   );
   main().append(
-    themeSettings(),hint("BATTLE CITY 1.0 · 비공식 듀얼 지원 앱"),
+    themeSettings(),hint("BATTLE CITY 1.0.1 · 비공식 듀얼 지원 앱"),
     box(
       h("전적 설정"),
       grid(field(s, "nick", "기본 닉네임"), field(s, "alias", "공유용 닉네임")),

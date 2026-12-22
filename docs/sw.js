@@ -1,10 +1,11 @@
 const prefix = "battle-city-record:" + self.registration.scope + ":";
-const CACHE = prefix + "1.0.4",
+const CACHE = prefix + "1.0.1-build50",
   assets = [
     "./",
     "index.html",
     "style.css",
-    "arena.webp",
+    "banner.css",
+    "banner.js",
     "drive-config.js",
     "theme.js",
     "manifest.webmanifest",
