@@ -7,6 +7,7 @@ window.maker = async function maker() {
     mixed = "하이브리드";
   const opt = {
     title: "",
+    imageTitle: "",
     author: "",
     subtitle: "OCG   /   DECK PROFILE",
     mode: "자동 감지",
@@ -55,9 +56,9 @@ window.maker = async function maker() {
   let savedStamp = "",
     fileNumber = 0;
   const markState = () => JSON.stringify([opt, groups, regions, fileNumber]);
+  window.makerDirty = () => imgs.length > 0 && savedStamp !== markState();
   window.leaveMaker = () =>
-    !imgs.length ||
-    savedStamp === markState() ||
+    !window.makerDirty() ||
     confirm("저장하지 않은 편집 내용이 있습니다. 덱 제작을 닫을까요?");
   const state = () => clone({ groups, regions }),
     list = () => groups[zone],
@@ -83,6 +84,10 @@ window.maker = async function maker() {
     edit();
     paint();
   }
+  // Only the renderer sees the display name. Matches and projects keep the real deck name.
+  function artwork() {
+    return { ...opt, title: opt.imageTitle.trim() || opt.title.trim() };
+  }
   function paint() {
     let v = counts();
     info.replaceChildren(...v.map((n, i) => metric(A.kinds[i], n + "장")));
@@ -97,18 +102,18 @@ window.maker = async function maker() {
           );
           return;
         }
-        let c = A.render(opt, groups, imgs, background, banner, 940);
+        let c = A.render(artwork(), groups, imgs, background, banner, 940);
         c.title = "미리보기 확대";
         c.onclick = () => {
           let d = node("dialog", "enlarge"),
             big = full();
           d.append(
-            btn("닫기", () => d.remove()),
+            btn("닫기", () => d.close()),
             big,
           );
           document.body.append(d);
-          d.oncancel = () => d.remove();
-          d.showModal();
+          d.onclose = () => d.remove();
+          displayDialog(d, c);
         };
         let actions = row(
           ...["PNG 저장", "JPG 저장", "공유"].map((t, i) =>
@@ -136,7 +141,7 @@ window.maker = async function maker() {
       groups.some((ls) => ls.length),
       "저장할 카드가 없습니다.",
     );
-    return A.render(opt, groups, imgs, background, banner);
+    return A.render(artwork(), groups, imgs, background, banner);
   }
   async function send(i) {
     if (i === 2 && !confirm("사진과 문구를 확인하셨나요?")) return;
@@ -155,6 +160,7 @@ window.maker = async function maker() {
   async function loadFile(f) {
     check(f.size <= 32 * 1024 * 1024, "32MB 이하의 이미지를 선택하세요.");
     let im = await image(f);
+    if (dead) return;
     check(
       im.width * im.height <= 50000000,
       "덱 영역을 잘라서 다시 선택하세요.",
@@ -644,19 +650,31 @@ window.maker = async function maker() {
       draw();
       return el;
     }
-    let deckName = f("title", "덱 이름", "text"),
-      pick = selectMap(
+    const deckName = f("title", "덱 이름", "text"),
+      nameInput = deckName.querySelector("input"),
+      imageTitle = f("imageTitle", "이미지에 표시할 이름", "text", paint,
+        { placeholder: "비워 두면 덱 이름 사용" }),
+      imageInput = imageTitle.querySelector("input");
+    let newName = opt.target ? "" : opt.title;
+    let customTitle = Boolean(opt.imageTitle);
+    imageInput.addEventListener("input", () => { customTitle = true; });
+    function lockName() {
+      nameInput.readOnly = Boolean(opt.target);
+      nameInput.title = opt.target ? "등록 덱 이름은 덱 관리에서 변경할 수 있습니다." : "";
+    }
+    lockName();
+    const pick = selectMap(
         "저장할 덱",
         [["", "신규 덱"], ...decks().map((d) => [d.id, d.name])],
         opt.target,
         (id) => {
           let d = decks().find((x) => x.id === id);
+          if (!opt.target) newName = opt.title;
           opt.target = id;
-          if (d) {
-            opt.title = d.name;
-            deckName.querySelector("input").value = d.name;
-            paint();
-          }
+          nameInput.value = opt.title = d ? d.name : newName;
+          if (!customTitle) imageInput.value = opt.imageTitle = d?.imageTitle || "";
+          lockName();
+          paint();
         },
       );
     let res = hint("");
@@ -667,16 +685,20 @@ window.maker = async function maker() {
       if (d)
         check(
           d.name === opt.title.trim(),
-          "선택한 덱 이름과 일치해야 합니다. 새 덱이면 신규 덱을 선택하세요.",
+          "등록된 덱 이름이 변경되었습니다. 저장할 덱을 다시 선택하세요.",
         );
       let doc = clone(d || newDoc("deck")),
         blob = await asBlob(full());
       doc.name = opt.title.trim();
+      doc.imageTitle = opt.imageTitle.trim();
       doc.version = opt.version.trim() || today();
       doc.made = counts().join(" / ") + "장";
       doc.deckPhoto = await storeMedia(blob);
       await saveDeck(doc);
       opt.target = doc.id;
+      nameInput.value = opt.title = doc.name;
+      lockName();
+      newName = "";
       res.textContent =
         doc.name +
         " · " +
@@ -689,7 +711,8 @@ window.maker = async function maker() {
     }
     design.replaceChildren(
       h("디자인"),
-      deckName,
+      grid(deckName, imageTitle),
+      hint("덱 관리와 전적에는 덱 이름이, 완성 이미지에는 표시할 이름이 사용됩니다."),
       grid(f("subtitle", "부제", "text"), f("author", "닉네임", "text")),
       grid(layout, f("theme", "테마", Object.keys(A.themes))),
       details("구역별 배열", arr),
@@ -744,7 +767,15 @@ window.maker = async function maker() {
             let im = await Promise.all(s.raw.map(image));
             let b = s.bgFile ? await image(s.bgFile) : null,
               bn = s.bnFile ? await image(s.bnFile) : null;
-            Object.assign(opt, s.opt);
+            if (dead) return;
+            Object.assign(opt, { imageTitle: "" }, s.opt);
+            const linked = decks().find((d) => d.id === opt.target);
+            if (linked && linked.name !== opt.title.trim()) {
+              // Older projects could have a typed title that failed the old save check.
+              if (!opt.imageTitle) opt.imageTitle = opt.title;
+              opt.title = linked.name;
+            }
+            if (!linked) opt.target = "";
             if (opt.theme === "문라이트") opt.theme = AppColors.pukey.name;
             if (opt.mode === "뉴런 (BETA)") opt.mode = "뉴런";
             imgs = im;
@@ -878,6 +909,7 @@ window.maker = async function maker() {
     dead = true;
     clearTimeout(timer);
     delete window.leaveMaker;
+    delete window.makerDirty;
   };
   await projects();
 };

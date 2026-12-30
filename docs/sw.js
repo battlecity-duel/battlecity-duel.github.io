@@ -1,5 +1,5 @@
 const prefix = "battle-city-record:" + self.registration.scope + ":";
-const CACHE = prefix + "1.0.1-build50",
+const CACHE = prefix + "1.0.3-build52",
   assets = [
     "./",
     "index.html",

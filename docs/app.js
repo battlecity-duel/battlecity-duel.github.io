@@ -15,6 +15,161 @@ const menus = {
   ...(android ? {} : { CENTER:"센터카드" }),
   SETTINGS: "설정",
 };
+// Only route identifiers belong in browser history. Always read fresh records on replay.
+const browserNav = !android && location.protocol !== "file:";
+const visits = new Map(), scrollPositions = new Map();
+let activeVisit, exitingView = false, restoringStep = null, overlay;
+function pageFromHash() {
+  const page = location.hash.slice(1).toUpperCase();
+  return Object.hasOwn(menus, page) || page === "MORE" ? page : "HOME";
+}
+function routeKey(r) {
+  return r && JSON.stringify([r.page, r.arg, r.view, r.id, r.part, r.modal]);
+}
+function rememberVisit(route, replace = false) {
+  if (!browserNav) return;
+  const before = activeVisit;
+  if (routeKey(before) === routeKey(route) && !replace) return;
+  if (before) scrollPositions.set(before.step, window.scrollY);
+  if (exitingView && before) {
+    const parent = visits.get(before.step - 1);
+    if (routeKey(parent) === routeKey(route)) {
+      activeVisit = parent;
+      history.back();
+      return;
+    }
+    replace = true;
+  }
+  const push = before && !replace;
+  const step = (before?.step ?? 0) + (push ? 1 : 0);
+  const next = { battleCity: 1, step, ...route };
+  const url = location.pathname + location.search + (route.page === "HOME" ? "" : "#" + route.page);
+  history[push ? "pushState" : "replaceState"](next, "", url);
+  activeVisit = next;
+  visits.set(step, next);
+  scrollPositions.delete(step);
+}
+function finishView(render) {
+  eventDirty = false;
+  exitingView = true;
+  try { return render(); }
+  finally { exitingView = false; }
+}
+function displayDialog(dialog, trigger) {
+  dialog.showModal();
+  if (!browserNav || !activeVisit) return;
+  const previous = activeVisit.modal ? overlay.previous : activeVisit;
+  const {page, arg, view, id, part} = previous;
+  if (!activeVisit.modal) rememberVisit({page, arg, view, id, part, modal:true});
+  overlay = {dialog, trigger, previous};
+  dialog.addEventListener("close", () => {
+    if (overlay?.dialog === dialog && activeVisit?.modal) history.back();
+  }, {once:true});
+}
+function checkLeave() {
+  return leaveEvent() && (!window.leaveMaker || window.leaveMaker());
+}
+function renderVisit(entry) {
+  overlay = null;
+  const {page, arg, view, id, part} = entry;
+  if (!view) return navigate(page, arg, true);
+  const e = id && events().find(x => x.id === id);
+  const d = id && decks().find(x => x.id === id);
+  const r = e?.rounds?.find(x => x.id === part);
+  const screen = {
+    deck: (!id || d) && (() => editDeck(d)),
+    deckStats: d && (() => insight(0, -1, events().filter(x => x.deckId === id), id)),
+    event: e && (() => eventView(id)),
+    edit: (!id || e) && (() => editEvent(e, part === "casual", part === "matching")),
+    round: r && (() => roundEdit(e, r)),
+    result: e && !isMatching(e) && (() => finishEvent(clone(e))),
+    field: e && !isMatching(e) && (() => editField(clone(e))),
+  }[view];
+  if (!screen) {
+    rememberVisit({page, arg}, true);
+    return navigate(page, arg, true);
+  }
+  cleanup();
+  cleanup = () => {};
+  subBack = null;
+  current = page;
+  main().replaceChildren();
+  nav();
+  return screen();
+}
+function restorePosition(step) {
+  requestAnimationFrame(() => {
+    if (activeVisit?.step === step) scrollTo(0, scrollPositions.get(step) || 0);
+  });
+}
+function onTraversal(event) {
+  const target = event.state?.battleCity === 1 ? event.state : null;
+  const from = activeVisit;
+  if (restoringStep !== null && target?.step === restoringStep) {
+    restoringStep = null;
+    return;
+  }
+  if (target && target.step === from?.step && routeKey(target) === routeKey(from)) {
+    restorePosition(from.step);
+    return;
+  }
+  if (from?.modal && overlay) {
+    const {dialog, previous} = overlay;
+    if (dialog.open) dialog.close();
+    if (target?.step === previous.step) {
+      activeVisit = previous;
+      restorePosition(previous.step);
+      return;
+    }
+  }
+  if (target?.modal && overlay?.previous.step === from?.step) {
+    if (overlay.trigger.isConnected) {
+      activeVisit = target;
+      overlay.trigger.click();
+    } else history.back();
+    return;
+  }
+  if (!checkLeave()) {
+    if (target && from.step !== target.step) {
+      restoringStep = from.step;
+      history.go(from.step - target.step);
+    } else history.pushState(from, "", from.page === "HOME" ? location.pathname + location.search : "#" + from.page);
+    return;
+  }
+  if (from) scrollPositions.set(from.step, window.scrollY);
+  if (target) {
+    activeVisit = target;
+    visits.set(target.step, target);
+    if (target.modal) rememberVisit({...target, modal:undefined}, true);
+  } else {
+    // A manually entered hash already created a browser entry.
+    rememberVisit({page:pageFromHash(), step:(from?.step ?? -1) + 1}, true);
+  }
+  const step = activeVisit.step;
+  Promise.resolve(renderVisit(activeVisit)).then(() => restorePosition(step)).catch(fail);
+}
+async function startNavigation() {
+  if (!browserNav) return navigate(pageFromHash());
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+  const previous = history.state;
+  if (previous?.battleCity === 1 && previous.page === pageFromHash()) {
+    activeVisit = {...previous, modal:undefined};
+    rememberVisit(activeVisit, true);
+  } else {
+    // Direct links get a home parent. Reload reuses history. Home can still exit.
+    const landing = pageFromHash();
+    rememberVisit({page:"HOME"}, true);
+    if (landing !== "HOME") rememberVisit({page:landing});
+  }
+  window.addEventListener("popstate", onTraversal);
+  window.addEventListener("beforeunload", e => {
+    if (!eventDirty && !window.makerDirty?.()) return;
+    e.preventDefault();
+    e.returnValue = true;
+  });
+  await renderVisit(activeVisit);
+}
+
 function icon(k) {
   let n = document.createElementNS("http://www.w3.org/2000/svg", "svg"),
     p = document.createElementNS(n.namespaceURI, "path");
@@ -69,7 +224,7 @@ let eventDirty = false;
 function leaveEvent() {
   if (
     eventDirty &&
-    !confirm("저장하지 않은 대회 정보가 있습니다. 입력을 취소하고 이동할까요?")
+    !confirm("저장하지 않은 내용이 있습니다. 입력을 취소하고 이동할까요?")
   )
     return false;
   eventDirty = false;
@@ -91,14 +246,16 @@ window.studioBack = () => {
   }
   return false;
 };
-function sub(title, back) {
+function sub(title, back, view, id, part) {
+  overlay = null;
+  rememberVisit({page:current, arg:activeVisit?.arg, view, id, part});
   subBack = back;
   main().replaceChildren();
   heading(
     menus[current],
     title,
     btn("목록", () => {
-      if (leaveEvent()) return back();
+      if (leaveEvent()) return finishView(back);
     }),
   );
   scrollTo(0, 0);
@@ -288,7 +445,7 @@ function settings() {
     },
   );
   main().append(
-    themeSettings(),hint("BATTLE CITY 1.0.1 · 비공식 듀얼 지원 앱"),
+    themeSettings(),hint("BATTLE CITY 1.0.3 · 비공식 듀얼 지원 앱"),
     box(
       h("전적 설정"),
       grid(field(s, "nick", "기본 닉네임"), field(s, "alias", "공유용 닉네임")),
@@ -314,9 +471,10 @@ function settings() {
   );
 }
 async function syncPage() {
+  const visit = activeVisit;
   const panel = await backupPanel(),
     drive = await drivePanel();
-  if (current !== "SYNC") return;
+  if (current !== "SYNC" || visit !== activeVisit) return;
   const counts = hint("기기 저장소 · 대회 및 대전 " + events().length + "건 / 덱 " + decks().length + "개");
   counts.id = "sync-counts";
   main().append(
@@ -327,14 +485,15 @@ async function syncPage() {
     privacy(),
   );
 }
-async function navigate(k, arg) {
+async function navigate(k, arg, replay = false) {
   try {
-    if (!leaveEvent() || (window.leaveMaker && !window.leaveMaker())) return;
+    if (!replay && !checkLeave()) return;
+    overlay = null;
+    if (!replay) rememberVisit({page:k, arg});
     cleanup();
     cleanup = () => {};
     subBack = null;
     current = k;
-    if (!android && location.protocol !== "file:") history.replaceState(null, "", k === "HOME" ? location.pathname : "#" + k);
     if (android && android.section) android.section(k);
     main().replaceChildren();
     scrollTo(0, 0);
@@ -402,13 +561,15 @@ async function navigate(k, arg) {
 (async () => {
   if (android) document.body.className = "native";
   await init();
-  const startPage = location.hash.slice(1).toUpperCase();
-  await navigate(Object.hasOwn(menus, startPage) ? startPage : "HOME");
+  if (!android) await bootDrive();
+  main().addEventListener("input", () => {
+    if (["deck", "edit", "field", "result"].includes(activeVisit?.view)) eventDirty = true;
+  }, true);
+  await startNavigation();
   if (!android && location.protocol !== "file:" && "serviceWorker" in navigator)
     navigator.serviceWorker
       .register("sw.js", { updateViaCache: "none" })
       .catch(() => toast("오프라인 캐시를 사용할 수 없습니다."));
-  if (!android) await bootDrive();
 })().catch((e) =>
   main().append(
     box(

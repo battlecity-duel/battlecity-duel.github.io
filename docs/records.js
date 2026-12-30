@@ -36,6 +36,10 @@ const versions = [
     "자유 메모",
   ];
 function schedule(e) {
+  if (isMatching(e)) {
+    check(e.rounds?.length === 1 && e.rounds[0].stage === MATCH, "매칭 기록을 확인하세요.");
+    return;
+  }
   let old = e.rounds || [],
     rs = [];
   function add(stage, name, size = "") {
@@ -75,6 +79,7 @@ function photo(o, k, label, change = () => {}) {
         o[k]
           ? btn("제거", async () => {
               o[k] = "";
+              if (a.isConnected && activeVisit?.view === "deck") eventDirty = true;
               await change();
               await show();
             })
@@ -98,10 +103,11 @@ async function thumbnail(a, id) {
       "dialog",
       "",
       c,
-      btn("닫기", () => n.remove()),
+      btn("닫기", () => n.close()),
     );
     document.body.append(n);
-    n.showModal();
+    n.onclose = () => n.remove();
+    displayDialog(n, im);
   };
   a.append(im);
 }
@@ -174,7 +180,7 @@ function deckPage() {
               hint("최고 " + s.best + "연승"),
               row(
                 btn("새 버전 편집", () => editDeck(d)),
-                btn("전적 · 복기", () => insight(0, -1, es)),
+                btn("전적 · 복기", () => insight(0, -1, es, d.id)),
               ),
               b,
             );
@@ -185,7 +191,7 @@ function deckPage() {
 }
 function editDeck(original) {
   let d = clone(original || newDoc("deck"));
-  sub("덱 편집", () => navigate("DECK"));
+  sub("덱 편집", () => navigate("DECK"), "deck", original?.id);
   main().append(
     box(
       grid(field(d, "name", "덱 이름"), field(d, "version", "버전명")),
@@ -201,7 +207,7 @@ function editDeck(original) {
           "버전 저장",
           async () => {
             await saveDeck(d);
-            navigate("DECK");
+            finishView(() => navigate("DECK"));
           },
           "primary",
         ),
@@ -209,7 +215,7 @@ function editDeck(original) {
           ? btn(
               "삭제",
               async () => {
-                if (await delDoc(d)) navigate("DECK");
+                if (await delDoc(d)) finishView(() => navigate("DECK"));
               },
               "danger",
             )
@@ -227,7 +233,8 @@ function recordPage() {
         filtered(events(), f)
           .reverse()
           .filter((e) =>
-            (e.name + " " + e.deck + " " + (e.place || "")).includes(
+            [e.name, e.deck, e.place, e.platform, e.environment,
+             ...(isMatching(e) ? [e.rounds[0].opponent, e.rounds[0].rival] : [])].join(" ").includes(
               f.search || "",
             ),
           ),
@@ -238,6 +245,7 @@ function recordPage() {
     row(
       btn("＋ 대회 등록", () => editEvent(), "primary"),
       btn("자유 대전", () => editEvent(null, true)),
+      btn(MATCH, () => editEvent(null, false, true)),
     ),
     box(
       grid(
@@ -249,7 +257,7 @@ function recordPage() {
   );
   draw();
 }
-function editEvent(original, casual = false) {
+function editEvent(original, casual = false, quickMatch = false) {
   let e = clone(
     original || {
       ...newDoc("event"),
@@ -266,8 +274,9 @@ function editEvent(original, casual = false) {
     },
   );
   let area = stack();
-  sub(original ? "기록 수정" : casual ? "자유 대전 등록" : "신규 대회", () =>
+  sub(original ? "기록 수정" : quickMatch ? "매칭 등록" : casual ? "자유 대전 등록" : "신규 대회", () =>
     original ? eventView(original.id) : navigate("RECORD"),
+    "edit", original?.id, quickMatch ? "matching" : casual ? "casual" : undefined,
   );
   area.addEventListener(
     "input",
@@ -276,6 +285,68 @@ function editEvent(original, casual = false) {
     },
     true,
   );
+  // Keep tournament settings and the single match separate until save.
+  let inMatch = quickMatch || isMatching(e);
+  const matchInfo = isMatching(e)
+    ? { platform: e.platform || "", environment: e.environment || "" }
+    : { platform: "YGO OMEGA", environment: "디시인사이드" };
+  const opponent = isMatching(e) ? e.rounds[0] :
+    { ...newDoc("round"), name: MATCH, stage: MATCH };
+  const tournamentTypes = types.filter(x => x !== MATCH);
+  function switchToMatch(enabled) {
+    inMatch = enabled;
+    if (browserNav && activeVisit?.view === "edit" && !original)
+      rememberVisit({page:current, arg:activeVisit.arg, view:"edit",
+        part:enabled ? "matching" : e.mode === modes[2] ? "casual" : undefined}, true);
+    eventDirty = true;
+    draw();
+  }
+  function matchingForm(deck) {
+    const model = { ...matchInfo, format: "Bo3", type: MATCH, mode: MATCH };
+    const {top, review, prepareRound} = roundFields(model, opponent, () => { eventDirty = true; });
+    const category = field(model, "type", "대회 유형", original ? [MATCH] : types, type => {
+      if (type === MATCH || original) return;
+      e.type = type;
+      switchToMatch(false);
+    });
+    if (original) category.querySelector("select").disabled = true;
+    const basics = grid(
+      category,
+      field(e, "date", "날짜", "date"),
+      deck,
+      field(e, "name", "매칭명 (선택)", "text", undefined,
+        {placeholder:"비워 두면 자동으로 표시합니다"}),
+      field(matchInfo, "platform", "대전 플랫폼", "text", undefined, {placeholder:"YGO OMEGA"}),
+      field(matchInfo, "environment", "매칭 경로 (선택)", "text", undefined, {placeholder:"디시인사이드"}),
+    );
+    const save = async () => {
+      const realDeck = e.deck?.trim();
+      check(realDeck, "사용 덱을 입력하거나 등록 덱에서 선택하세요.");
+      check(e.date, "날짜를 선택하세요.");
+      check(played.includes(result(model, opponent)),
+        "2승이 나올 때까지 게임 결과를 입력하거나 매치 결과를 직접 지정하세요.");
+      prepareRound();
+      const platform = matchInfo.platform.trim();
+      const title = e.name?.trim() || (opponent.opponent?.trim() || platform || "1:1") + " 매칭";
+      const item = {
+        ...(original || {id:e.id, kind:e.kind, created:e.created}),
+        date:e.date, name:title, deck:realDeck, nick:e.nick || "",
+        mode:MATCH, type:MATCH, structure:MATCH, players:"2", format:"Bo3",
+        platform, environment:matchInfo.environment.trim(), rounds:[opponent], finished:"yes",
+      };
+      if (!original || original.deck !== realDeck)
+        snapshotDeck(item, decks().find(d => d.name === realDeck));
+      await saveDoc(item);
+      eventDirty = false;
+      finishView(() => eventView(item.id));
+    };
+    area.replaceChildren(
+      box(between(h("1:1 매칭"), bold("3전 2승제 · 한 매치")), basics),
+      top,
+      details("복기 · 사이드 교체 · 사진", review),
+      btn("매칭 저장", save, "primary"),
+    );
+  }
   function draw() {
     let f = (k, t, type = "text", fn = () => {}) => field(e, k, t, type, fn),
       deck = f("deck", "사용 덱"),
@@ -305,8 +376,14 @@ function editEvent(original, casual = false) {
       });
       deck = stack(picker, deck);
     }
+    const headingText = inMatch ? (original ? "매칭 수정" : "매칭 등록") :
+      original ? "기록 수정" : free(e) ? "자유 대전 등록" : "신규 대회";
+    $("header h1").textContent = headingText;
+    if (inMatch) return matchingForm(deck);
     let basic = grid(
-      f("mode", "기록 구분", modes, () => {
+      field({mode:e.mode || modes[0]}, "mode", "기록 구분", original ? modes.slice(0,3) : modes, value => {
+        if (value === MATCH) return switchToMatch(true);
+        e.mode = value;
         if (free(e) && !original)
           Object.assign(e, {
             swiss: "1",
@@ -321,7 +398,11 @@ function editEvent(original, casual = false) {
       deck,
       f("place", "장소"),
       f("nick", "닉네임"),
-      f("type", "대회 유형", types, draw),
+      field({type:e.type}, "type", "대회 유형", original ? tournamentTypes : types, value => {
+        if (value === MATCH) return switchToMatch(true);
+        e.type = value;
+        draw();
+      }),
       f("format", "경기 방식", ["Bo1", "Bo3"]),
     );
     if (free(e)) {
@@ -409,8 +490,7 @@ function editEvent(original, casual = false) {
               );
             schedule(e);
             await saveDoc(e);
-            eventDirty = false;
-            eventView(e.id);
+            finishView(() => eventView(e.id));
           },
           "primary",
         ),
@@ -420,12 +500,36 @@ function editEvent(original, casual = false) {
   main().append(area);
   draw();
 }
+function matchingView(e) {
+  const r = e.rounds[0];
+  const record = box(
+    between(h(e.deck + " vs " + (r.opponent?.trim() || "상대 덱 미입력")), bold(matchScore(e, r))),
+    hint([e.date, e.platform, e.environment, r.rival].filter(Boolean).join(" · ")),
+    hint("매칭 · 3전 2승제" + (r.override ? " · 결과 직접 지정" : "")),
+    row(...Array.from({length:games(e, r)}, (_, index) => {
+      const i = index + 1;
+      return metric("GAME " + i + (r["turn" + i] ? " · " + r["turn" + i] : ""), r["g" + i] || "미기록");
+    })),
+    r[notes[0]] ? hint(r[notes[0]]) : null,
+    r.tags ? hint("복기 태그 · " + r.tags) : null,
+    row(
+      btn("매칭 수정", () => editEvent(e), "primary"),
+      btn("삭제", async () => {
+        if (await delDoc(e)) finishView(() => navigate("RECORD"));
+      }, "danger"),
+    ),
+    details("사용 덱리스트", deckText(e)),
+  );
+  main().append(record);
+}
 function eventView(id) {
-  let e = clone(events().find((x) => x.id === id));
+  const source = events().find((x) => x.id === id);
+  const e = source && clone(source);
   if (!e) return navigate("RECORD");
   let s = stats([e]),
     rs = active(e);
-  sub(e.name, () => navigate("RECORD"));
+  sub(e.name, () => navigate("RECORD"), "event", id);
+  if (isMatching(e)) return matchingView(e);
   let info = box(
     between(bold(e.deck), hint(mode(e) + " · " + e.format)),
     hint(
@@ -465,7 +569,7 @@ function eventView(id) {
       btn(
         "삭제",
         async () => {
-          if (await delDoc(e)) navigate("RECORD");
+          if (await delDoc(e)) finishView(() => navigate("RECORD"));
         },
         "danger",
       ),
@@ -530,19 +634,11 @@ function eventView(id) {
     );
   main().append(div("cols", info, list));
 }
-async function roundEdit(e0, r0) {
-  let e = clone(e0),
-    key = "draft:" + r0.id,
-    draft =
-      (await read(key)) || JSON.parse(android?.draft?.(e.id, r0.id) || "null"),
-    r = draft && confirm("임시 복기를 이어서 작성할까요?") ? draft : clone(r0),
-    idx = e.rounds.findIndex((x) => x.id === r0.id),
-    change = () => write(key, r),
-    f = (k, t, type = "text", fn = change) => field(r, k, t, type, fn);
-  sub(e.name + " · " + r.name, () => eventView(e.id));
+function roundFields(e, r, change) {
+  const f = (k, t, type = "text", fn = change) => field(r, k, t, type, fn);
   let top = box(
       grid(
-        f("name", "라운드명"),
+        isMatching(e) ? null : f("name", "라운드명"),
         f("opponent", "상대 덱"),
         f("rival", "상대 닉네임"),
         team(e) ? f("teamResult", "팀 전체 결과", ["", ...outcomes]) : null,
@@ -559,6 +655,12 @@ async function roundEdit(e0, r0) {
           draw();
         }),
       );
+      if (isMatching(e)) {
+        const selects = g.querySelectorAll("select");
+        selects[0].options[0].textContent = "선택 안 함";
+        selects[1].options[0].textContent = "미입력";
+        selects[1].setAttribute("aria-label", "GAME " + i + " 결과");
+      }
       if (i > games(e, r))
         g.querySelectorAll("select").forEach((n) => (n.disabled = true));
       parts.push(g);
@@ -568,14 +670,16 @@ async function roundEdit(e0, r0) {
       f(
         "override",
         "매치 결과 직접 지정 · 해제 시 자동",
-        ["", ...outcomes],
+        ["", ...(isMatching(e) ? played : outcomes)],
         async () => {
           await change();
           draw();
         },
       ),
-      bold("매치  " + result(e, r) + "    /    자동 판정  " + auto(e, r)),
+      bold(isMatching(e) ? (result(e, r) === N ? "두 게임을 먼저 이기면 승리합니다." : "매치 결과 · " + matchScore(e, r)) :
+        "매치  " + result(e, r) + "    /    자동 판정  " + auto(e, r)),
     );
+    if (isMatching(e)) gbox.querySelector('select[aria-label="매치 결과 직접 지정 · 해제 시 자동"]').options[0].textContent = "자동 판정";
   }
   draw();
   top.append(gbox);
@@ -677,7 +781,7 @@ async function roundEdit(e0, r0) {
       pictures();
     }),
   );
-  async function save() {
+  function prepareRound() {
     check(r.name?.trim(), "라운드명을 입력하세요.");
     if (e.format === "Bo3" && !r.override)
       check(
@@ -704,11 +808,29 @@ async function roundEdit(e0, r0) {
         r[dir + i] = a.map((x) => x.name + " × " + x.qty).join(", ");
       }
     r.touched = "yes";
+  }
+  return { top, review, prepareRound };
+}
+async function roundEdit(e0, r0) {
+  if (isMatching(e0)) return editEvent(e0);
+  const visit = activeVisit;
+  let e = clone(e0),
+    key = "draft:" + r0.id,
+    draft =
+      (await read(key)) || JSON.parse(android?.draft?.(e.id, r0.id) || "null"),
+    r = visit === activeVisit && draft && confirm("임시 복기를 이어서 작성할까요?") ? draft : clone(r0),
+    idx = e.rounds.findIndex((x) => x.id === r0.id),
+    change = () => write(key, r);
+  if (visit !== activeVisit) return;
+  sub(e.name + " · " + r.name, () => eventView(e.id), "round", e.id, r0.id);
+  const {top, review, prepareRound} = roundFields(e, r, change);
+  async function save() {
+    prepareRound();
     e.rounds[idx] = r;
     await saveDoc(e);
     await removeKey(key);
     android?.finishDraft?.(e.id, r0.id);
-    eventView(e.id);
+    finishView(() => eventView(e.id));
   }
   top.append(
     btn("경기 저장", save, "primary"),
@@ -726,7 +848,7 @@ async function roundEdit(e0, r0) {
             await saveDoc(e);
             await removeKey(key);
             android?.finishDraft?.(e.id, r0.id);
-            eventView(e.id);
+            finishView(() => eventView(e.id));
           }
         },
         "danger",
@@ -735,13 +857,15 @@ async function roundEdit(e0, r0) {
   );
 }
 async function finishEvent(e) {
-  sub("최종 결과", () => eventView(e.id));
+  sub("최종 결과", () => eventView(e.id), "result", e.id);
+  const visit = activeVisit;
   let s = stats([e]),
     r = active(e).find((r) => +r.size === 2 || r.name === "결승"),
     key = "finish:" + e.id;
   if (!e.award && r)
     e.award = { 승리: "우승", 패배: "준우승" }[official(e, r)] || "";
   Object.assign(e, (await read(key)) || {});
+  if (visit !== activeVisit) return;
   const save = () => write(key, { summary: e.summary, comment: e.comment });
   main().append(
     box(
@@ -779,7 +903,7 @@ async function finishEvent(e) {
           e.finished = "yes";
           await saveDoc(e);
           await removeKey(key);
-          eventView(e.id);
+          finishView(() => eventView(e.id));
         },
         "primary",
       ),
@@ -787,7 +911,7 @@ async function finishEvent(e) {
   );
 }
 function editField(e) {
-  sub("참가 덱 입력", () => eventView(e.id));
+  sub("참가 덱 입력", () => eventView(e.id), "field", e.id);
   e.field ??= [];
   let list = stack();
   function show() {
@@ -809,6 +933,7 @@ function editField(e) {
             ),
           ),
           btn("항목 삭제", () => {
+            eventDirty = true;
             e.field.splice(e.field.indexOf(x), 1);
             show();
           }),
@@ -830,6 +955,7 @@ function editField(e) {
       list,
       row(
         btn("＋ 참가 덱", () => {
+          eventDirty = true;
           e.field.push({});
           show();
         }),
@@ -837,7 +963,7 @@ function editField(e) {
           "저장",
           async () => {
             await saveDoc(e);
-            eventView(e.id);
+            finishView(() => eventView(e.id));
           },
           "primary",
         ),
@@ -965,9 +1091,9 @@ function trend(es, f, mode) {
     hint("데이터가 없는 달은 선이 끊어집니다. 최근 최대 120개월입니다."),
   );
 }
-function insight(type, selected = -1, es = events()) {
+function insight(type, selected = -1, es = events(), deckId) {
   if (current === "DECK" || (android && current === "TROPHY" && type === 0))
-    sub("전적 · 복기", () => navigate(current));
+    sub("전적 · 복기", () => navigate(current), "deckStats", deckId);
   let f = {},
     out = stack(),
     range = grid(),
@@ -1010,7 +1136,7 @@ function insight(type, selected = -1, es = events()) {
   if (type === 0)
     filters.append(
       grid(
-        sel("stage", "단계", [sw, ko]),
+        sel("stage", "단계", [sw, ko, MATCH]),
         sel("result", "경기 결과", outcomes),
         sel("opponent", "상대 덱", [
           ...new Set(
@@ -1039,7 +1165,7 @@ function insight(type, selected = -1, es = events()) {
             metric("연속 우승", s.titles),
           ),
           hint(
-            "자유 대전 제외 · 입상은 32강까지, 트로피는 4강까지 집계합니다.",
+            "자유 대전·매칭 제외 · 입상은 32강까지, 트로피는 4강까지 집계합니다.",
           ),
         ),
         box(
@@ -1108,7 +1234,7 @@ function insight(type, selected = -1, es = events()) {
                 ? "승·패·무 매치마다 한 번씩 집계합니다."
                 : i === 2
                   ? "진출 정보가 있는 대회만 포함합니다."
-                  : "자유 대전을 제외한 전체 참가 건수 기준입니다."),
+                  : "자유 대전과 매칭을 제외한 전체 참가 건수 기준입니다."),
           ),
           div(
             "numbers",
@@ -1187,6 +1313,7 @@ function insight(type, selected = -1, es = events()) {
             ["팀전 개인", "individual"],
             ["팀 전체", "teams"],
             ["자유 대전", "casual"],
+            [MATCH, "matching"],
             ["싱글전", "Bo1"],
             ["매치전", "Bo3"],
             ["전체 게임", "games"],

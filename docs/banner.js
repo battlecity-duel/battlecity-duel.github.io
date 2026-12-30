@@ -264,7 +264,7 @@ function matchBanner(stats) {
     closeEditor = close;
     subBack = back;
     document.body.append(modal);
-    modal.showModal();
+    displayDialog(modal, action);
     window.addEventListener("resize", fit);
     render();
     (draft ? view : pick).focus();

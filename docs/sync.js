@@ -8,6 +8,104 @@ let googleClientID = siteClient;
 let opts = {}, token = "", expiry = 0, account = "", accountName = "";
 let statusDrive, progressDrive, lastDrive, autoTimer, authTimer, waitingDrive;
 let googleReady, expiryTimer;
+let loginHint = "", grantId = "", restored = false, authorizing = false;
+const grantStore = "driveGrant-v1";
+const driveChannel = typeof BroadcastChannel === "function"
+  ? new BroadcastChannel("battle-city-drive-link") : null;
+
+// The local store is deliberately separate from documents, media and DPK.
+// Store only the short-lived authorization from GIS. Never request a refresh token.
+async function rememberGrant() {
+  const id = uid(), owner = account, client = googleClientID, until = expiry;
+  const key = await crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"],
+  );
+  async function seal(label, value) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const additionalData = encoder.encode(JSON.stringify([client, owner, id, until, label]));
+    const bytes = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData }, key, encoder.encode(value),
+    );
+    return { iv, bytes };
+  }
+  const profile = await seal("profile", JSON.stringify([loginHint, accountName]));
+  const access = await seal("access", token);
+  if (!connected() || account !== owner || !opts.connected) return;
+  await write(grantStore, { id, owner, client, until, key, profile, access });
+  grantId = id;
+}
+function dropAccess(id) {
+  if (!id) return;
+  // An old tab must never erase a newer authorization from another tab.
+  return tx("local", "readwrite", (s) => {
+    const request = s.get(grantStore);
+    request.onsuccess = () => {
+      const saved = request.result;
+      if (saved?.id !== id || !saved.access) return;
+      delete saved.access;
+      s.put(saved, grantStore);
+    };
+  }).catch(() => {});
+}
+async function resumeGrant() {
+  const saved = await read(grantStore);
+  if (!saved) return;
+  if (!opts.connected || !validWebClient(googleClientID) ||
+      saved.client !== googleClientID || saved.owner !== await read("driveOwner")) {
+    await removeKey(grantStore);
+    return;
+  }
+  const { client, owner, id, until, key } = saved;
+  async function open(label, { iv, bytes }) {
+    const additionalData = encoder.encode(JSON.stringify([client, owner, id, until, label]));
+    return decoder.decode(await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData }, key, bytes,
+    ));
+  }
+  const [email, name] = JSON.parse(await open("profile", saved.profile));
+  loginHint = email;
+  if (!saved.access) return;
+  if (!Number.isFinite(until) || until <= Date.now()) return dropAccess(id);
+  const access = await open("access", saved.access);
+  if (until <= Date.now() || !opts.connected) return dropAccess(id);
+  token = access;
+  account = owner;
+  accountName = name;
+  expiry = until;
+  grantId = id;
+  restored = true;
+  watchExpiry();
+}
+async function restoreIfLinked() {
+  if (connected() || authorizing || waitingDrive || busy) return;
+  try {
+    await resumeGrant();
+  } catch {
+    invalidate();
+    await removeKey(grantStore).catch(() => {});
+  }
+}
+function watchExpiry() {
+  clearTimeout(expiryTimer);
+  expiryTimer = setTimeout(() => {
+    invalidate();
+    showDrive("Google 인증 시간이 지났습니다. 동기화할 때 다시 확인합니다.");
+    updateDriveButtons();
+  }, Math.max(0, expiry - Date.now()));
+}
+function clearLink() {
+  clearTimeout(autoTimer);
+  invalidate();
+  loginHint = "";
+  opts.connected = opts.auto = false;
+  if (waitingDrive) waitingDrive("Google Drive 연결을 해제했습니다.");
+}
+if (driveChannel) driveChannel.onmessage = ({ data }) => {
+  if (data !== "disconnect") return;
+  clearLink();
+  updateDriveButtons();
+  showDrive("다른 탭에서 Google Drive 연결을 해제했습니다.");
+};
 
 function showDrive(text, n = 0) {
   if (statusDrive) statusDrive.textContent = text;
@@ -18,6 +116,9 @@ function showDrive(text, n = 0) {
 }
 function invalidate() {
   clearTimeout(expiryTimer);
+  dropAccess(grantId);
+  grantId = "";
+  restored = false;
   token = "";
   expiry = 0;
   account = "";
@@ -49,7 +150,7 @@ function loadGoogle() {
   });
   return googleReady;
 }
-function requestToken() {
+function requestToken(choose = false) {
   check(!waitingDrive && !busy, "이미 연결 또는 전송 중입니다.");
   check(validWebClient(googleClientID), "먼저 웹 클라이언트 ID를 등록하세요.");
   check(window.google?.accounts?.oauth2, "Google 로그인 서비스를 준비 중입니다.");
@@ -77,7 +178,11 @@ function requestToken() {
         error_callback: (e) => finish(e.type === "popup_closed"
           ? "로그인을 취소했습니다." : "팝업을 허용한 뒤 브라우저에서 다시 연결하세요."),
       });
-      client.requestAccessToken({prompt:"select_account"});
+      const returning = opts.connected && !choose;
+      client.requestAccessToken({
+        prompt: returning ? "" : "select_account",
+        ...(returning && loginHint ? { login_hint: loginHint } : {}),
+      });
     } catch (e) {
       finish(e.message);
     }
@@ -86,7 +191,7 @@ function requestToken() {
 async function apiCall(path, params = {}) {
   check(
     token && Date.now() < expiry,
-    "인증이 만료되었습니다. 다시 연결하세요.",
+    "Google 인증이 만료되었습니다. 계정 확인 후 동기화를 눌러 주세요.",
   );
   check(path.startsWith("drive/v3/") || path.startsWith("upload/drive/v3/"));
   let r = await fetch("https://www.googleapis.com/" + path, {
@@ -99,7 +204,7 @@ async function apiCall(path, params = {}) {
   if (r.status === 401) {
     invalidate();
     updateDriveButtons();
-    throw Error("인증이 만료되었습니다. 다시 연결하세요.");
+    throw Error("Google 인증이 만료되었습니다. 계정 확인 후 동기화를 눌러 주세요.");
   }
   check(
     r.ok,
@@ -109,16 +214,26 @@ async function apiCall(path, params = {}) {
   );
   return r;
 }
-async function authorize() {
+async function driveUser() {
+  const { user } = await (await apiCall(
+    "drive/v3/about?fields=user(permissionId,displayName,emailAddress)",
+  )).json();
+  check(user?.permissionId, "Google 계정을 확인할 수 없습니다.");
+  return { user, key: await hash("pocket:" + user.permissionId) };
+}
+async function authorize(choose = false) {
   if (connected()) return driveSync();
-  showDrive("Google 계정을 선택해 주세요.");
+  if (authorizing || busy || waitingDrive) return;
+  authorizing = true;
+  updateDriveButtons();
+  showDrive(opts.connected && !choose ? "Google 권한 확인 중…" : "Google 계정을 선택해 주세요.");
   try {
-    const result = await requestToken();
+    const result = await requestToken(choose);
+    const seconds = Number(result.expires_in);
+    check(Number.isFinite(seconds) && seconds > 45, "유효한 인증 시간을 확인할 수 없습니다.");
     token = result.access_token;
-    expiry = Date.now() + Math.max(1, Number(result.expires_in || 3600) - 45) * 1000;
-    const {user} = await (await apiCall("drive/v3/about?fields=user(permissionId,displayName)")).json();
-    check(user?.permissionId, "Google 계정을 확인할 수 없습니다.");
-    const key = await hash("pocket:" + user.permissionId);
+    expiry = Date.now() + (seconds - 45) * 1000;
+    const { user, key } = await driveUser();
     const bound = await read("driveOwner");
     check(!bound || bound === key, "기존에 연결한 Google 계정으로 다시 로그인하세요. 서로 다른 계정의 전적을 섞지 않습니다.");
     const name = user.displayName || "이 계정";
@@ -129,19 +244,19 @@ async function authorize() {
     }
     account = key;
     accountName = name;
+    loginHint = user.emailAddress || "";
     opts.connected = true;
     await write("driveOptions", opts);
-    expiryTimer = setTimeout(() => {
-      invalidate();
-      showDrive("Google 인증 만료 · 다시 연결하세요.");
-      updateDriveButtons();
-    }, Math.max(0, expiry - Date.now()));
-    updateDriveButtons();
+    watchExpiry();
+    // Private browsing and older browsers may not support storing CryptoKey objects.
+    await rememberGrant().catch(() => {});
   } catch (error) {
     invalidate();
-    updateDriveButtons();
     showDrive(error.message);
     throw error;
+  } finally {
+    authorizing = false;
+    updateDriveButtons();
   }
   await driveSync();
 }
@@ -196,7 +311,7 @@ async function upload(text) {
   return saved.id;
 }
 async function driveSync(auto = false) {
-  if (busy || waitingDrive) return;
+  if (busy || waitingDrive || authorizing) return;
   busy = true;
   updateDriveButtons();
   try {
@@ -206,8 +321,18 @@ async function driveSync(auto = false) {
     );
     check(account === (await read("driveOwner")), "계정이 다릅니다.");
     if (!(await read("driveOptions"))?.connected) {
-      invalidate();
+      clearLink();
       throw Error("다른 화면에서 연결이 해제됐습니다.");
+    }
+    // Verify the account again before reading or sending any records after a reload.
+    if (restored) {
+      const { key } = await driveUser();
+      if (key !== account) {
+        invalidate();
+        loginHint = "";
+        throw Error("계정이 일치하지 않아 동기화를 중단했습니다. 기존 계정을 선택하세요.");
+      }
+      restored = false;
     }
     await reload();
     const base = new Map(docs.map(d => [d.id, d.rev]));
@@ -325,13 +450,18 @@ function scheduleDrive() {
 async function bootDrive() {
   opts = (await read("driveOptions")) || {};
   googleClientID = siteClient || (await read(oauthName)) || "";
+  await restoreIfLinked();
   window.addEventListener("online", scheduleDrive);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) scheduleDrive();
+    if (document.hidden) return;
+    if (token && !connected()) {
+      invalidate();
+      showDrive("동기화할 때 Google 권한을 다시 확인합니다.");
+      updateDriveButtons();
+    }
+    scheduleDrive();
   });
-  if (opts.connected && opts.auto && !connected() && current !== "SYNC") {
-    toast("Google Drive에 다시 연결하면 자동 동기화가 시작됩니다.");
-  }
+  scheduleDrive();
 }
 
 function setupLink(title, url) {
@@ -381,7 +511,7 @@ function setupGoogle() {
     row(btn("이 브라우저에 적용", async () => {
       const id = state.id.trim();
       check(validWebClient(id), "웹 클라이언트 ID 형식을 확인하세요.");
-      check(!connected() && !busy && !waitingDrive, "연결을 해제한 후 설정하세요.");
+      check(!opts.connected && !busy && !waitingDrive && !authorizing, "연결을 해제한 후 설정하세요.");
       await write(oauthName, id);
       googleClientID = id;
       await navigate("SYNC");
@@ -392,25 +522,34 @@ function setupGoogle() {
 function updateDriveButtons() {
   const connect = document.getElementById("google-connect");
   if (!connect) return;
-  connect.textContent = connected() ? "지금 동기화" : "Google 계정 연결";
-  connect.disabled = busy || !!waitingDrive || !window.google?.accounts?.oauth2;
+  const pending = busy || !!waitingDrive || authorizing;
+  const needsGoogle = !connected() && !window.google?.accounts?.oauth2;
+  connect.textContent = connected() ? "지금 동기화" : opts.connected ? "계정 확인 후 동기화" : "Google 계정 연결";
+  connect.disabled = pending || needsGoogle;
+  const select = $("#google-choose");
+  select.hidden = connected() || !opts.connected;
+  select.disabled = pending || needsGoogle;
   $("#google-disconnect").hidden = !connected() && !opts.connected;
-  $("#google-disconnect").disabled = busy || !!waitingDrive;
+  $("#google-disconnect").disabled = pending;
   $("#google-account").textContent = connected() ? accountName + " · 연결됨" : "";
 }
 async function disconnectDrive() {
-  check(!busy && !waitingDrive, "동기화가 끝난 후 다시 시도하세요.");
+  check(!busy && !waitingDrive && !authorizing, "동기화가 끝난 후 다시 시도하세요.");
   if (!confirm("이 브라우저에서 Google Drive 연결을 해제할까요? 저장한 전적과 Drive 사본은 유지됩니다.")) return;
-  clearTimeout(autoTimer);
-  invalidate();
-  opts.connected = false;
-  opts.auto = false;
-  await write("driveOptions", opts);
+  clearLink();
+  await tx("local", "readwrite", (s) => {
+    s.put(opts, "driveOptions");
+    s.delete(grantStore);
+  });
+  driveChannel?.postMessage("disconnect");
   await navigate("SYNC");
 }
 async function drivePanel() {
   googleClientID = siteClient || (await read(oauthName)) || "";
   opts = (await read("driveOptions")) || {};
+  // A different tab may have linked the account since this tab was opened.
+  if (opts.connected) await restoreIfLinked();
+  else if (token && !authorizing) clearLink();
   const heading = h("Google Drive");
   heading.prepend(div("driveMark"));
   const panel = box(heading);
@@ -433,32 +572,36 @@ async function drivePanel() {
   sync.id = "google-connect";
   sync.disabled = true;
   const end = btn("연결 해제", disconnectDrive);
+  const choose = btn("계정 직접 선택", () => authorize(true), "ghost");
+  choose.id = "google-choose";
+  choose.hidden = true;
   end.id = "google-disconnect";
   end.hidden = !connected() && !opts.connected;
   const retry = btn("다시 시도", prepare);
   retry.hidden = true;
   async function prepare() {
     retry.hidden = true;
+    updateDriveButtons();
     try {
       await loadGoogle();
       if (!sync.isConnected) return;
       updateDriveButtons();
-      if (!connected()) showDrive(opts.connected ? "Google 계정에 다시 연결하세요." : "계정 연결 대기 중");
+      if (!connected() && !authorizing) showDrive(opts.connected ? "연결 기록이 있습니다. 동기화할 때 Google 권한을 확인합니다." : "계정 연결 대기 중");
     } catch (error) {
       retry.hidden = false;
-      if (sync.isConnected) showDrive(error.message);
+      if (sync.isConnected && !connected()) showDrive(error.message);
     }
   }
   async function change() {
     await write("driveOptions", opts);
     scheduleDrive();
   }
-  panel.append(accountLine, statusDrive, progressDrive, row(sync, retry, end), lastDrive,
+  panel.append(accountLine, statusDrive, progressDrive, row(sync, retry, choose, end), lastDrive,
     field(opts, "auto", "전적을 저장하면 자동 동기화", "checkbox", change),
     details("동기화할 사진 선택",
       ...["deck", "match", "profile", "bg"].map((k, i) =>
         field(opts, k, ["덱 사진", "경기 사진", "프로필 · 대표 카드", "배경 이미지"][i], "checkbox", change))),
-    hint("연결하면 대회·덱·프로필을 앱 전용 폴더와 병합합니다. 자동 동기화는 사이트가 열려 있고 인증이 유효할 때 작동합니다. 증빙 원본과 덱 제작 프로젝트는 기기에만 저장합니다."));
+    hint("연결하면 대회·덱·프로필을 앱 전용 폴더와 병합합니다. 이 브라우저에서 계정을 기억하고 인증이 유효한 동안 다시 사용합니다. 공용 기기에서는 사용 후 연결을 해제하세요. 자동 동기화는 사이트가 열려 있고 인증이 유효할 때 작동합니다. 증빙 원본과 덱 제작 프로젝트는 기기에만 저장합니다."));
   if (!siteClient) panel.append(details("클라이언트 ID 설정", setupGoogle()));
   setTimeout(prepare, 0);
   return panel;

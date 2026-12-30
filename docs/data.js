@@ -124,13 +124,19 @@ function valid(d) {
   for (let k of ["settings", "profile"]) check((d.kind === k) === (d.id === k));
   if (d.kind === "deck") check(d.name?.trim(), "덱 이름을 확인하세요.");
   if (d.kind === "event") {
+    const single = isMatching(d);
+    if (single) {
+      check(d.mode === MATCH && d.structure === MATCH && d.format === "Bo3" &&
+        d.players === "2" && d.rounds?.length === 1 && d.rounds[0].stage === MATCH &&
+        played.includes(result(d, d.rounds[0])), "매칭은 3전 2승제 한 매치로 저장하세요.");
+    } else check(d.mode !== MATCH, "매칭 기록 유형을 확인하세요.");
     check(
       d.name?.trim() &&
         d.deck?.trim() &&
         /^\d{4}-\d\d-\d\d$/.test(d.date) &&
         new Date(d.date).toISOString().slice(0, 10) === d.date &&
         ["Bo1", "Bo3"].includes(d.format) &&
-        [sw, ko, mix].includes(d.structure) &&
+        (single || [sw, ko, mix].includes(d.structure)) &&
         +d.players > 0 &&
         Number.isSafeInteger(+d.players),
       "대회명, 날짜, 덱과 인원을 확인하세요.",
@@ -150,7 +156,7 @@ function valid(d) {
       check(
         r.id &&
           !ids.has(r.id) &&
-          [sw, ko].includes(r.stage) &&
+          (single || [sw, ko].includes(r.stage)) &&
           outcomes.includes(result(d, r)),
       );
       ids.add(r.id);

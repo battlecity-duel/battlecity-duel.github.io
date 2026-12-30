@@ -256,7 +256,8 @@ const W = "승리",
   sw = "스위스",
   ko = "토너먼트",
   mix = "스위스 + 토너먼트",
-  modes = ["개인전", "팀전", "자유 대전"],
+  MATCH = "매칭",
+  modes = ["개인전", "팀전", "자유 대전", MATCH],
   awards = [
     "우승",
     "준우승",
@@ -270,7 +271,7 @@ const W = "승리",
     "중도 기권",
     "기타",
   ],
-  types = ["공인 대회", "비공인 대회", "CS", "온라인 대회", "친선전", "기타"],
+  types = ["공인 대회", "비공인 대회", "CS", "온라인 대회", "친선전", MATCH, "기타"],
   cups = ["GOLD", "SILVER", "BRONZE", "COPPER"],
   metal = ["#f5c858", "#bfcfe0", "#b27a37", "#f47e5a"],
   palette = [
@@ -285,7 +286,8 @@ const W = "승리",
   ],
   pct = (n, d) =>
     d ? (Math.round((n * 1000) / d) / 10).toFixed(1) + "%" : "기록 없음",
-  free = (e) => e.mode === modes[2],
+  isMatching = (e) => e.type === MATCH,
+  free = (e) => e.mode === modes[2] || isMatching(e),
   team = (e) => e.mode === modes[1],
   mode = (e) => e.mode || modes[0];
 function trophy(e) {
@@ -331,6 +333,11 @@ function auto(e, r) {
 }
 const result = (e, r) => r.override || auto(e, r),
   official = (e, r) => (team(e) ? r.teamResult || N : result(e, r));
+function matchScore(e, r) {
+  const score = count([r.g1, r.g2, r.g3].slice(0, games(e, r)));
+  return result(e, r) + (score.n && !r.override
+    ? "  " + score.w + "–" + score.l + (score.d ? "–" + score.d : "") : "");
+}
 function active(e) {
   let alive = e.structure === ko || e.qualified === "진출";
   return (e.rounds || []).filter((r) => {
@@ -358,7 +365,7 @@ function filtered(es, f = {}) {
         (!f.min || +e.players >= +f.min) &&
         (!f.max || +e.players <= +f.max) &&
         (!f.where ||
-          (e.type === "온라인 대회" ? "온라인" : "오프라인") === f.where),
+          (isMatching(e) || e.type === "온라인 대회" ? "온라인" : "오프라인") === f.where),
     )
     .sort(sortEvents);
 }
@@ -399,6 +406,7 @@ function stats(es, f = {}) {
     "individual",
     "teams",
     "casual",
+    "matching",
     "Bo1",
     "Bo3",
     "games",
@@ -432,11 +440,13 @@ function stats(es, f = {}) {
       s.rows.push({ e, r, v });
       s.all.add(v);
       s[e.format].add(v);
-      s[free(e) ? "casual" : team(e) ? "individual" : "solo"].add(v);
+      s[isMatching(e) ? "matching" : free(e) ? "casual" : team(e) ? "individual" : "solo"].add(v);
       if (team(e)) s.teams.add(r.teamResult);
       let o = v === "부전승" ? W : ["쌍방패배", "기권"].includes(v) ? L : v;
-      s.formal.add(o);
-      s[r.stage === ko ? "cut" : "swiss"].add(o);
+      if (!isMatching(e)) {
+        s.formal.add(o);
+        s[r.stage === ko ? "cut" : "swiss"].add(o);
+      }
       if (v === W) s.best = Math.max(++s.streak, s.best);
       else if (played.includes(v)) s.streak = 0;
       if (v === L)
